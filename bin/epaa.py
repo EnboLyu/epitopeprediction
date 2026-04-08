@@ -5,6 +5,9 @@ import argparse
 import logging
 import re
 import sys
+import os
+import pickle
+import hashlib
 from datetime import datetime
 from typing import Dict, Tuple, List, Union, Optional
 import itertools
@@ -54,11 +57,83 @@ def parse_args():
     parser.add_argument("--min_length", help="Minimum peptide length of mutated peptides", type=int, default=8)
     parser.add_argument("--max_length", help="Maximum peptide length of mutated peptides", type=int, default=14)
     parser.add_argument("--genome_reference", help="Reference, retrieved information will be based on this ensembl version", default="https://grch37.ensembl.org/")
+    parser.add_argument(
+        "--biomart_cache",
+        help="Path to persistent BioMart cache file (set to 'none' to disable caching).",
+        type=str,
+        default=".biomart_cache.pkl",
+    )
     parser.add_argument("--proteome_reference", help="Specify reference proteome fasta for self-filtering peptides from variants")
     parser.add_argument("--peptide_col_name", help="Name of the column containing the peptide sequences", type=str, default="sequence")
     parser.add_argument("--version", help="Script version", action="version", version=VERSION)
 
     return parser.parse_args()
+
+
+class CachedMartsAdapter:
+    """
+    Lightweight persistent cache wrapper for MartsAdapter method calls.
+    Stores method results by method name + serialized args to reduce repeated
+    online BioMart queries across pipeline runs.
+    """
+
+    def __init__(self, adapter: MartsAdapter, cache_path: Optional[str]):
+        self._adapter = adapter
+        self._cache_path = None if not cache_path else os.path.abspath(cache_path)
+        self._cache = {}
+        if self._cache_path:
+            self._load_cache()
+
+    def _load_cache(self):
+        if os.path.exists(self._cache_path):
+            try:
+                with open(self._cache_path, "rb") as handle:
+                    loaded = pickle.load(handle)
+                if isinstance(loaded, dict):
+                    self._cache = loaded
+                    logger.info(f"Loaded BioMart cache entries: {len(self._cache)}")
+            except Exception as e:
+                logger.warning(f"Could not read BioMart cache '{self._cache_path}': {e}. Starting with an empty cache.")
+                self._cache = {}
+
+    def _save_cache(self):
+        if not self._cache_path:
+            return
+        try:
+            cache_dir = os.path.dirname(self._cache_path)
+            if cache_dir:
+                os.makedirs(cache_dir, exist_ok=True)
+            with open(self._cache_path, "wb") as handle:
+                pickle.dump(self._cache, handle, protocol=pickle.HIGHEST_PROTOCOL)
+        except Exception as e:
+            logger.warning(f"Could not write BioMart cache '{self._cache_path}': {e}")
+
+    def _build_key(self, name: str, args, kwargs) -> str:
+        try:
+            payload = pickle.dumps((name, args, kwargs), protocol=pickle.HIGHEST_PROTOCOL)
+        except Exception:
+            payload = repr((name, args, kwargs)).encode("utf-8")
+        digest = hashlib.sha256(payload).hexdigest()
+        return f"{name}:{digest}"
+
+    def __getattr__(self, name):
+        attr = getattr(self._adapter, name)
+        if not callable(attr):
+            return attr
+        # Cache only data retrieval methods; skip private/special methods.
+        if not name.startswith("get_"):
+            return attr
+
+        def cached_call(*args, **kwargs):
+            key = self._build_key(name, args, kwargs)
+            if key in self._cache:
+                return self._cache[key]
+            result = attr(*args, **kwargs)
+            self._cache[key] = result
+            self._save_cache()
+            return result
+
+        return cached_call
 
 def get_epytope_annotation(vt, p, r, alt):
     if vt == VariationType.SNP:
@@ -922,6 +997,12 @@ def __main__():
     # in previous version, these were the defaults "GRCh37": "http://feb2014.archive.ensembl.org" (broken)
     # "GRCh38": "http://apr2018.archive.ensembl.org" (different dataset table scheme, could potentially be fixed on BiomartAdapter level if needed )
     martsadapter = MartsAdapter(biomart=args.genome_reference)
+    biomart_cache = None if str(args.biomart_cache).strip().lower() == "none" else args.biomart_cache
+    if biomart_cache:
+        martsadapter = CachedMartsAdapter(martsadapter, biomart_cache)
+        logger.info(f"Using BioMart persistent cache: {os.path.abspath(biomart_cache)}")
+    else:
+        logger.info("BioMart cache disabled for this run.")
     # Create a mapping of transcript IDs to ensembl, refseq, and uniprot IDs
     transcriptProteinTable = martsadapter.get_protein_ids_from_transcripts(transcripts, type=EIdentifierTypes.ENSEMBL)
 
