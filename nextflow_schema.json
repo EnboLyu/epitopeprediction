@@ -179,6 +179,11 @@
                     "description": "Specifies the path to the JSON file with meta information on external prediction tools.",
                     "hidden": true
                 },
+                "biomart_cache": {
+                    "type": "string",
+                    "description": "Optional path to a persistent BioMart cache file used by epaa.py. Set to `none` to disable caching.",
+                    "default": "none"
+                },
                 "netmhc_system": {
                     "type": "string",
                     "default": "linux",

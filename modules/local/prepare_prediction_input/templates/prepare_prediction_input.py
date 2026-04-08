@@ -49,7 +49,7 @@ class Arguments:
         self.prefix = "$task.ext.prefix" if "$task.ext.prefix" != "null" else "$meta.id"
         self.mhc_class = "$meta.mhc_class"
         self.alleles = "$meta.alleles"
-        self.tools = "$params.tools".split(',')
+        self.tools = [tool.strip() for tool in "$params.tools".split(',') if tool.strip()]
         self.min_peptide_length_classI = int("$params.min_peptide_length_classI")
         self.max_peptide_length_classI = int("$params.max_peptide_length_classI")
         self.min_peptide_length_classII = int("$params.min_peptide_length_classII")

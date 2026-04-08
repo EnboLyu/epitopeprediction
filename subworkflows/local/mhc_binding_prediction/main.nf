@@ -32,7 +32,8 @@ workflow MHC_BINDING_PREDICTION {
         ch_versions = Channel.empty()
         ch_binding_predictors_out = Channel.empty()
 
-        validate_tools_param(tools)
+        def normalized_tools = normalize_tools_param(tools)
+        validate_tools_param(normalized_tools)
 
         // Add file identifier to meta to prevent overwriting identically named files
         ch_peptides
@@ -71,7 +72,7 @@ workflow MHC_BINDING_PREDICTION {
         ch_versions = ch_versions.mix(MHCNUGGETSII.out.versions)
         ch_binding_predictors_out = ch_binding_predictors_out.mix(MHCNUGGETSII.out.predicted)
 
-        if ( "netmhcpan" in tools.tokenize(",") )
+        if ( "netmhcpan" in normalized_tools )
         {
             NETMHCPAN_IMPORT( parse_netmhc_params("netmhcpan", netmhc_software_meta_json) )
             NETMHCPAN ( ch_prediction_input.netmhcpan.combine(NETMHCPAN_IMPORT.out.nonfree_tools) )
@@ -79,7 +80,7 @@ workflow MHC_BINDING_PREDICTION {
             ch_binding_predictors_out = ch_binding_predictors_out.mix(NETMHCPAN.out.predicted)
         }
 
-        if ( "netmhciipan" in tools.tokenize(",") )
+        if ( "netmhciipan" in normalized_tools )
         {
             NETMHCIIPAN_IMPORT( parse_netmhc_params("netmhciipan", netmhc_software_meta_json) )
             NETMHCIIPAN ( ch_prediction_input.netmhciipan.combine(NETMHCIIPAN_IMPORT.out.nonfree_tools) )
@@ -110,12 +111,16 @@ workflow MHC_BINDING_PREDICTION {
 // Check if supported tools are specified
 def validate_tools_param(tools) {
     valid_tools = [ 'mhcnuggets', 'mhcnuggetsii', 'mhcflurry', 'netmhcpan', 'netmhciipan' ]
-    tool_list = tools.tokenize(',')
+    tool_list = tools instanceof List ? tools : normalize_tools_param(tools)
     // Validate each tool in tools if it's in valid_tools
-    def invalid_tools = tool_list.findAll { it.trim() !in valid_tools }
+    def invalid_tools = tool_list.findAll { it !in valid_tools }
     if (invalid_tools) {
         throw new IllegalArgumentException("Invalid tools found: ${invalid_tools.join(',')}.\nValid tools: ${valid_tools.join(',')}")
     }
+}
+
+def normalize_tools_param(tools) {
+    return tools.tokenize(',').collect { it.trim() }.findAll { it }
 }
 
 // Prepare import of NetMHC software
